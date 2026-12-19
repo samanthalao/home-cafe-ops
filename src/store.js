@@ -6,6 +6,73 @@ import {
 } from './model.js';
 
 const STORAGE_KEY = 'home_cafe_ops_state_v1';
+const SYNC_URL_KEY = 'home_cafe_ops_sheets_url_v1';
+
+function getDefaultSyncUrl() {
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  return host === 'localhost' || host === '127.0.0.1' ? '/api/state' : '';
+}
+
+export function getSyncUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get('syncUrl');
+    if (fromQuery && fromQuery.startsWith('https://')) {
+      localStorage.setItem(SYNC_URL_KEY, fromQuery.trim());
+      return fromQuery.trim();
+    }
+    const saved = localStorage.getItem(SYNC_URL_KEY);
+    if (saved === '__disabled__') return '';
+    return (saved || getDefaultSyncUrl()).trim();
+  } catch {
+    return getDefaultSyncUrl();
+  }
+}
+
+export function setSyncUrl(url) {
+  const cleaned = String(url || '').trim();
+  if (cleaned) {
+    localStorage.setItem(SYNC_URL_KEY, cleaned);
+    return cleaned;
+  }
+  localStorage.setItem(SYNC_URL_KEY, '__disabled__');
+  return '';
+}
+
+export async function fetchRemoteState(syncUrl) {
+  if (!syncUrl) return { ok: false, error: 'No sync URL configured' };
+  const res = await fetch(syncUrl, { method: 'GET' });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} from Google Sheets`);
+  }
+  const data = await res.json();
+  if (!data || !data.ok) {
+    throw new Error(data?.error || 'Unexpected response from Google Sheets');
+  }
+  return {
+    ok: true,
+    state: data.state ? migrateAndNormalizeState(data.state) : null,
+    updatedAt: data.updatedAt || null
+  };
+}
+
+export async function pushRemoteState(syncUrl, state) {
+  if (!syncUrl) return { ok: false, error: 'No sync URL configured' };
+  // text/plain avoids CORS preflight (OPTIONS) with Google Apps Script Web Apps
+  const res = await fetch(syncUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(state)
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} saving to Google Sheets`);
+  }
+  const data = await res.json();
+  if (!data || !data.ok) {
+    throw new Error(data?.error || 'Failed to save to Google Sheets');
+  }
+  return { ok: true, updatedAt: data.updatedAt || new Date().toISOString() };
+}
 
 export function loadCommittedState() {
   try {
