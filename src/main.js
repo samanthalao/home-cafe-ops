@@ -13,11 +13,9 @@ import {
   cloneState,
   syncRecipePairedTasks,
   downloadJsonBackup,
-  getSyncUrl,
-  setSyncUrl,
   fetchRemoteState,
   pushRemoteState
-} from './store.js?v=4';
+} from './store.js?v=5';
 import { renderScheduleView, bindScheduleEvents } from './views/schedule.js';
 import { renderMyTasksView, bindMyTasksEvents } from './views/myTasks.js';
 import { renderRecipesView, bindRecipesEvents } from './views/recipes.js';
@@ -38,18 +36,16 @@ let committedState = loadCommittedState();
 let draftState = null;
 let hostMode = false;
 let hasPendingChanges = false;
-let syncUrl = getSyncUrl();
-let syncStatus = syncUrl ? 'syncing' : 'local'; // 'local' | 'syncing' | 'synced' | 'error'
+let syncStatus = 'syncing'; // 'syncing' | 'synced' | 'error'
 let syncError = '';
 let lastSyncedAt = '';
 
-async function pushToSheetsIfConfigured(state) {
-  if (!syncUrl) return;
+async function pushToCloud(state) {
   syncStatus = 'syncing';
   syncError = '';
   render();
   try {
-    const res = await pushRemoteState(syncUrl, state);
+    const res = await pushRemoteState(state);
     syncStatus = 'synced';
     lastSyncedAt = res.updatedAt || new Date().toISOString();
   } catch (err) {
@@ -59,13 +55,12 @@ async function pushToSheetsIfConfigured(state) {
   render();
 }
 
-async function pullFromSheets(pushIfEmpty = false) {
-  if (!syncUrl) return;
+async function pullFromCloud(pushIfEmpty = false) {
   syncStatus = 'syncing';
   syncError = '';
   render();
   try {
-    const res = await fetchRemoteState(syncUrl);
+    const res = await fetchRemoteState();
     if (res.state) {
       committedState = res.state;
       saveCommittedState(committedState);
@@ -78,14 +73,14 @@ async function pullFromSheets(pushIfEmpty = false) {
       syncStatus = 'synced';
       lastSyncedAt = res.updatedAt || new Date().toISOString();
     } else if (pushIfEmpty) {
-      await pushToSheetsIfConfigured(committedState);
+      await pushToCloud(committedState);
       return;
     } else {
       syncStatus = 'synced';
     }
   } catch (err) {
     syncStatus = 'error';
-    syncError = err.message || 'Could not reach Google Sheets';
+    syncError = err.message || 'Could not reach Supabase';
   }
   render();
 }
@@ -114,7 +109,7 @@ function commitImmediate(fn) {
   fn(committedState);
   saveCommittedState(committedState);
   render();
-  pushToSheetsIfConfigured(committedState);
+  pushToCloud(committedState);
 }
 
 function submitChanges() {
@@ -124,7 +119,7 @@ function submitChanges() {
   draftState = cloneState(committedState);
   hasPendingChanges = false;
   render();
-  pushToSheetsIfConfigured(committedState);
+  pushToCloud(committedState);
 }
 
 function discardChanges() {
@@ -193,36 +188,27 @@ function render() {
         <h1 class="app-title">Home Cafe Ops</h1>
         <p class="app-subtitle">Prep Days 1–3 & Day-Of Operations</p>
         <div class="header-actions">
-          ${
-            syncUrl
-              ? `<button class="btn-primary btn-sm" id="btn-refresh-sheets" ${syncStatus === 'syncing' ? 'disabled' : ''}>
-                   ${syncStatus === 'syncing' ? 'Syncing…' : 'Refresh'}
-                 </button>`
-              : ''
-          }
+          <button class="btn-primary btn-sm" id="btn-refresh-cloud" ${syncStatus === 'syncing' ? 'disabled' : ''}>
+            ${syncStatus === 'syncing' ? 'Syncing…' : 'Refresh'}
+          </button>
           <span class="pill ${
             syncStatus === 'synced'
               ? 'pill-sage'
               : syncStatus === 'error'
               ? 'pill-blush'
-              : syncStatus === 'syncing'
-              ? 'pill-oat'
-              : 'pill-gray'
-          }" title="${escapeHtml(syncError || (lastSyncedAt ? `Last synced: ${lastSyncedAt}` : 'Saved locally in browser'))}">
+              : 'pill-oat'
+          }" title="${escapeHtml(syncError || (lastSyncedAt ? `Last synced: ${lastSyncedAt}` : 'Connected to Supabase'))}">
             ${
               syncStatus === 'synced'
-                ? 'Sheets Synced'
+                ? 'Supabase Synced'
                 : syncStatus === 'error'
                 ? 'Sync Error'
-                : syncStatus === 'syncing'
-                ? 'Syncing…'
-                : 'Local Only'
+                : 'Syncing…'
             }
           </span>
           ${
             hostMode
               ? `<button class="btn-oat btn-sm" id="btn-exit-host">Host / Edit Mode: ON (Exit)</button>
-                 <button class="btn-secondary btn-sm" id="btn-sheets-sync">Sheets Sync</button>
                  <button class="btn-secondary btn-sm" id="btn-export-json">Export Backup (JSON)</button>
                  <label class="btn-secondary btn-sm" style="display:inline-flex;align-items:center;cursor:pointer;min-height:34px;padding:0.35rem 0.75rem;border-radius:var(--radius-sm);font-weight:600">
                    Import Backup (JSON)
@@ -284,16 +270,8 @@ function render() {
   const exitBtn = appEl.querySelector('#btn-exit-host');
   if (exitBtn) exitBtn.addEventListener('click', exitHostMode);
 
-  const refreshBtn = appEl.querySelector('#btn-refresh-sheets');
-  if (refreshBtn) refreshBtn.addEventListener('click', () => pullFromSheets(false));
-
-  const sheetsSyncBtn = appEl.querySelector('#btn-sheets-sync');
-  if (sheetsSyncBtn) {
-    sheetsSyncBtn.addEventListener('click', () => {
-      ui.modal = { type: 'sheets-sync' };
-      render();
-    });
-  }
+  const refreshBtn = appEl.querySelector('#btn-refresh-cloud');
+  if (refreshBtn) refreshBtn.addEventListener('click', () => pullFromCloud(false));
 
   const submitBtn = appEl.querySelector('#btn-submit-changes');
   if (submitBtn) submitBtn.addEventListener('click', submitChanges);
@@ -556,52 +534,6 @@ function renderModal(state) {
     `;
   }
 
-  if (ui.modal.type === 'sheets-sync') {
-    const shareUrl = syncUrl
-      ? `${window.location.origin}${window.location.pathname}?syncUrl=${encodeURIComponent(syncUrl)}`
-      : '';
-    return `
-      <div class="modal-backdrop">
-        <div class="modal-card stack-md">
-          <div class="row-between">
-            <h3 style="margin:0">Google Sheets Database Sync</h3>
-            <button class="btn-secondary btn-sm" id="modal-close">Close</button>
-          </div>
-          <p class="muted" style="margin:0">
-            Paste your deployed Google Apps Script Web App URL from <strong>Home Cafe Ops DB</strong>.
-            Data is always cached locally and synced to Google Sheets on every save or <strong>Submit Changes</strong>.
-          </p>
-          <form id="sheets-sync-form" class="stack-sm">
-            <label class="field-label">Apps Script Web App URL</label>
-            <input type="text" id="sheets-url-input" value="${escapeHtml(syncUrl)}" placeholder="https://script.google.com/macros/s/.../exec" />
-            ${
-              syncError
-                ? `<div style="color:var(--blush-banner-text);font-size:0.85rem">Last error: ${escapeHtml(syncError)}</div>`
-                : ''
-            }
-            <div class="row-between">
-              <button type="button" class="btn-danger btn-sm" id="btn-disconnect-sheets" ${!syncUrl ? 'disabled' : ''}>Disconnect</button>
-              <div class="row-gap">
-                <button type="button" class="btn-secondary btn-sm" id="btn-push-sheets-now" ${!syncUrl ? 'disabled' : ''}>Push Local Data</button>
-                <button type="submit" class="btn-primary btn-sm">Save & Sync</button>
-              </div>
-            </div>
-          </form>
-          ${
-            shareUrl
-              ? `<hr class="divider" style="margin:0.25rem 0"/>
-                 <div class="stack-sm">
-                   <label class="field-label">Helper Quick-Connect Link</label>
-                   <input type="text" readonly value="${escapeHtml(shareUrl)}" id="helper-share-link" style="background:var(--bg-subtle);font-size:0.82rem" />
-                   <button type="button" class="btn-secondary btn-sm" id="btn-copy-helper-link">Copy Helper Link</button>
-                 </div>`
-              : ''
-          }
-        </div>
-      </div>
-    `;
-  }
-
   return '';
 }
 
@@ -778,45 +710,6 @@ function bindModalEvents(appEl, ctx) {
       render();
     });
   }
-  if (ui.modal.type === 'sheets-sync') {
-    appEl.querySelector('#sheets-sync-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const val = appEl.querySelector('#sheets-url-input').value.trim();
-      syncUrl = setSyncUrl(val);
-      ui.modal = null;
-      if (syncUrl) {
-        await pullFromSheets(true);
-      } else {
-        syncStatus = 'local';
-        syncError = '';
-        render();
-      }
-    });
-    appEl.querySelector('#btn-disconnect-sheets')?.addEventListener('click', () => {
-      syncUrl = setSyncUrl('');
-      syncStatus = 'local';
-      syncError = '';
-      ui.modal = null;
-      render();
-    });
-    appEl.querySelector('#btn-push-sheets-now')?.addEventListener('click', async () => {
-      ui.modal = null;
-      await pushToSheetsIfConfigured(committedState);
-    });
-    appEl.querySelector('#btn-copy-helper-link')?.addEventListener('click', async () => {
-      const inp = appEl.querySelector('#helper-share-link');
-      if (inp) {
-        try {
-          await navigator.clipboard.writeText(inp.value);
-          alert('Helper link copied!');
-        } catch {
-          inp.select();
-          document.execCommand('copy');
-          alert('Helper link copied!');
-        }
-      }
-    });
-  }
 }
 
 function escapeHtml(str) {
@@ -828,6 +721,4 @@ function escapeHtml(str) {
 }
 
 render();
-if (syncUrl) {
-  pullFromSheets(true);
-}
+pullFromCloud(true);

@@ -6,72 +6,62 @@ import {
 } from './model.js';
 
 const STORAGE_KEY = 'home_cafe_ops_state_v1';
-const SYNC_URL_KEY = 'home_cafe_ops_sheets_url_v1';
 
-function getDefaultSyncUrl() {
-  const host = typeof window !== 'undefined' ? window.location.hostname : '';
-  return host === 'localhost' || host === '127.0.0.1' ? '/api/state' : '';
-}
+export const SUPABASE_URL = 'https://lpbzjwpbgtghptmdpwat.supabase.co';
+export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_NLNxG5hHdwkimakA66yG0A_cJk32Xer';
+const SUPABASE_TABLE = 'cafe_ops_state';
+const STATE_ROW_ID = 'default';
 
-export function getSyncUrl() {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const fromQuery = params.get('syncUrl');
-    if (fromQuery && fromQuery.startsWith('https://')) {
-      localStorage.setItem(SYNC_URL_KEY, fromQuery.trim());
-      return fromQuery.trim();
+export async function fetchRemoteState() {
+  const endpoint = `${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE}?id=eq.${encodeURIComponent(STATE_ROW_ID)}&select=data,updated_at`;
+  const res = await fetch(endpoint, {
+    method: 'GET',
+    headers: {
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      Accept: 'application/json'
     }
-    const saved = localStorage.getItem(SYNC_URL_KEY);
-    if (saved === '__disabled__') return '';
-    return (saved || getDefaultSyncUrl()).trim();
-  } catch {
-    return getDefaultSyncUrl();
-  }
-}
-
-export function setSyncUrl(url) {
-  const cleaned = String(url || '').trim();
-  if (cleaned) {
-    localStorage.setItem(SYNC_URL_KEY, cleaned);
-    return cleaned;
-  }
-  localStorage.setItem(SYNC_URL_KEY, '__disabled__');
-  return '';
-}
-
-export async function fetchRemoteState(syncUrl) {
-  if (!syncUrl) return { ok: false, error: 'No sync URL configured' };
-  const res = await fetch(syncUrl, { method: 'GET' });
+  });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} from Google Sheets`);
+    const text = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status} from Supabase${text ? `: ${text}` : ''}`);
   }
-  const data = await res.json();
-  if (!data || !data.ok) {
-    throw new Error(data?.error || 'Unexpected response from Google Sheets');
+  const rows = await res.json();
+  if (!Array.isArray(rows) || rows.length === 0 || !rows[0]?.data) {
+    return { ok: true, state: null, updatedAt: null };
   }
   return {
     ok: true,
-    state: data.state ? migrateAndNormalizeState(data.state) : null,
-    updatedAt: data.updatedAt || null
+    state: migrateAndNormalizeState(rows[0].data),
+    updatedAt: rows[0].updated_at || null
   };
 }
 
-export async function pushRemoteState(syncUrl, state) {
-  if (!syncUrl) return { ok: false, error: 'No sync URL configured' };
-  // text/plain avoids CORS preflight (OPTIONS) with Google Apps Script Web Apps
-  const res = await fetch(syncUrl, {
+export async function pushRemoteState(state) {
+  const endpoint = `${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE}?on_conflict=id`;
+  const now = new Date().toISOString();
+  const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(state)
+    headers: {
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=representation'
+    },
+    body: JSON.stringify({
+      id: STATE_ROW_ID,
+      schema_version: Number(state?.schemaVersion || 1),
+      data: state,
+      updated_at: now
+    })
   });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} saving to Google Sheets`);
+    const text = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status} saving to Supabase${text ? `: ${text}` : ''}`);
   }
-  const data = await res.json();
-  if (!data || !data.ok) {
-    throw new Error(data?.error || 'Failed to save to Google Sheets');
-  }
-  return { ok: true, updatedAt: data.updatedAt || new Date().toISOString() };
+  const rows = await res.json().catch(() => []);
+  return {
+    ok: true,
+    updatedAt: rows?.[0]?.updated_at || now
+  };
 }
 
 export function loadCommittedState() {
